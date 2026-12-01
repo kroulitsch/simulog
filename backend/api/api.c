@@ -366,8 +366,11 @@ void handleRequest(int clientFd, const char *rawRequest) {
             char **inputs = parseStringArray(cJSON_GetObjectItemCaseSensitive(req, "inputs"), &iNum);
             char **outputs = parseStringArray(cJSON_GetObjectItemCaseSensitive(req, "outputs"), &oNum);
 
+            const char *keepName = (session->activeCircuit && session->activeCircuit->name)
+                                   ? session->activeCircuit->name : "Unnamed";
+
             if (inputs && outputs &&
-                sessionSetCircuitPins(session, NULL, inputs, iNum, outputs, oNum)) {
+                sessionSetCircuitPins(session, keepName, inputs, iNum, outputs, oNum)) {
                 sendBlockResponse(clientFd, session->activeCircuit);
             } else {
                 sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Failed to update circuit pins\"}");

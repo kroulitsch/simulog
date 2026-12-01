@@ -14,6 +14,43 @@ ApplicationWindow {
     property var activeCircuit: null
     property bool syncingUi: false
 
+    property var selectedInput: null
+    property var selectedOutput: null
+
+    property var blockPositions: ({})
+    property var pinPositions: ({})
+
+    onActiveCircuitChanged: wireCanvas.requestPaint()
+
+    function updatePinPosition(compName, pinName, isOutput, pos) {
+        var key = compName + "." + pinName + (isOutput ? ":out" : ":in");
+        pinPositions[key] = { x: pos.x, y: pos.y };
+        wireCanvas.requestPaint();
+    }
+
+    function isOn(compName, pinName) {
+        if (!root.activeCircuit) return false;
+        if (compName === "__SELF__") {
+            for (var i = 0; i < root.activeCircuit.inputs.length; i++) {
+                if (root.activeCircuit.inputs[i].name === pinName) {
+                    return !!root.activeCircuit.inputs[i].on;
+                }
+            }
+            return false;
+        }
+        for (var c = 0; c < root.activeCircuit.components.length; c++) {
+            var comp = root.activeCircuit.components[c];
+            if (comp.name === compName) {
+                for (var o = 0; o < comp.outputs.length; o++) {
+                    if (comp.outputs[o].name === pinName) {
+                        return !!comp.outputs[o].on;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     Component.onCompleted: {
         retryTimer.start()
     }
@@ -76,7 +113,6 @@ ApplicationWindow {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (!root.activeCircuit) return;
-                            // Posíláme jen typ — backend sám vygeneruje unikátní name (např. "or_1")
                             root.sendRequest("POST", "/circuit/component", {
                                 type: modelData.type || modelData.name
                             }, function(ok, circuit) {
@@ -171,6 +207,40 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
         clip: true
 
+        Canvas {
+            id: wireCanvas
+            anchors.fill: parent
+            z: -1
+
+            onPaint: {
+                var ctx = getContext("2d");
+                ctx.clearRect(0, 0, width, height);
+
+                if (!root.activeCircuit || !root.activeCircuit.connections) return;
+
+                var conns = root.activeCircuit.connections;
+                for (var i = 0; i < conns.length; i++) {
+                    var c = conns[i];
+                    var fromKey = c.fromComp + "." + c.fromPin + ":out";
+                    var toKey   = c.toComp + "." + c.toPin + ":in";
+
+                    var p1 = root.pinPositions[fromKey];
+                    var p2 = root.pinPositions[toKey];
+                    if (!p1 || !p2) continue;
+
+                    var active = root.isOn(c.fromComp, c.fromPin);
+                    var dx = Math.max(40, Math.abs(p2.x - p1.x) * 0.5);
+
+                    ctx.beginPath();
+                    ctx.moveTo(p1.x, p1.y);
+                    ctx.bezierCurveTo(p1.x + dx, p1.y, p2.x - dx, p2.y, p2.x, p2.y);
+                    ctx.lineWidth = active ? 3 : 2;
+                    ctx.strokeStyle = active ? "#4caf50" : "#808b96";
+                    ctx.stroke();
+                }
+            }
+        }
+
         Text {
             anchors.top: parent.top
             anchors.left: parent.left
@@ -201,6 +271,14 @@ ApplicationWindow {
                     spacing: 6
                     height: 16
 
+                    function reportSelfIn() {
+                        var center = selfInDot.mapToItem(workspace, selfInDot.width / 2, selfInDot.height / 2);
+                        root.updatePinPosition("__SELF__", modelData.name, true, center);
+                    }
+
+                    onYChanged: reportSelfIn()
+                    Component.onCompleted: Qt.callLater(reportSelfIn)
+
                     Rectangle {
                         id: selfInDot
                         width: 14
@@ -208,7 +286,8 @@ ApplicationWindow {
                         radius: 7
                         anchors.verticalCenter: parent.verticalCenter
                         color: modelData.on ? "#4caf50" : "#1e1f22"
-                        border.color: "#a9b7c6"
+                        border.color: (root.selectedOutput && root.selectedOutput.compName === "__SELF__" && root.selectedOutput.pinName === modelData.name)
+                                      ? "#ffca28" : "#a9b7c6"
                         border.width: 1.5
 
                         MouseArea {
@@ -217,7 +296,7 @@ ApplicationWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 var center = selfInDot.mapToItem(workspace, selfInDot.width / 2, selfInDot.height / 2);
-                                console.log("Self Input Pin:", "__SELF__." + modelData.name, "pos:", center);
+                                root.handlePinClick("__SELF__", modelData.name, true, center);
                             }
                         }
                     }
@@ -242,6 +321,15 @@ ApplicationWindow {
                     spacing: 6
                     height: 16
 
+                    function reportSelfOut() {
+                        var center = selfOutDot.mapToItem(workspace, selfOutDot.width / 2, selfOutDot.height / 2);
+                        root.updatePinPosition("__SELF__", modelData.name, false, center);
+                    }
+
+                    onXChanged: reportSelfOut()
+                    onYChanged: reportSelfOut()
+                    Component.onCompleted: Qt.callLater(reportSelfOut)
+
                     Text {
                         text: modelData.name
                         color: "#d0d0d0"
@@ -256,7 +344,8 @@ ApplicationWindow {
                         radius: 7
                         anchors.verticalCenter: parent.verticalCenter
                         color: modelData.on ? "#4caf50" : "#1e1f22"
-                        border.color: "#a9b7c6"
+                        border.color: (root.selectedInput && root.selectedInput.compName === "__SELF__" && root.selectedInput.pinName === modelData.name)
+                                      ? "#ffca28" : "#a9b7c6"
                         border.width: 1.5
 
                         MouseArea {
@@ -265,7 +354,7 @@ ApplicationWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 var center = selfOutDot.mapToItem(workspace, selfOutDot.width / 2, selfOutDot.height / 2);
-                                console.log("Self Output Pin:", "__SELF__." + modelData.name, "pos:", center);
+                                root.handlePinClick("__SELF__", modelData.name, false, center);
                             }
                         }
                     }
@@ -277,12 +366,26 @@ ApplicationWindow {
             model: root.activeCircuit ? root.activeCircuit.components : []
 
             Block {
-                x: 110 + (index % 4) * 180
-                y: 80 + Math.floor(index / 4) * 140
+                property var savedPos: root.blockPositions[modelData.name]
+                x: savedPos ? savedPos.x : (110 + (index % 4) * 180)
+                y: savedPos ? savedPos.y : (80 + Math.floor(index / 4) * 140)
                 blockData: modelData
 
+                onXChanged: {
+                    if (!root.blockPositions[modelData.name]) root.blockPositions[modelData.name] = {};
+                    root.blockPositions[modelData.name].x = x;
+                }
+                onYChanged: {
+                    if (!root.blockPositions[modelData.name]) root.blockPositions[modelData.name] = {};
+                    root.blockPositions[modelData.name].y = y;
+                }
+
+                onPinPositionUpdated: function(compName, pinName, isOutput, scenePos) {
+                    root.updatePinPosition(compName, pinName, isOutput, scenePos);
+                }
+
                 onPinClicked: function(compName, pinName, isOutput, scenePos) {
-                    console.log("Pin:", compName + "." + pinName, "isOutput:", isOutput, "pos:", scenePos);
+                    root.handlePinClick(compName, pinName, isOutput, scenePos);
                 }
             }
         }
@@ -295,13 +398,15 @@ ApplicationWindow {
     }
 
     function createNewCircuit(inCount, outCount) {
-        sendRequest("POST", "/circuit/create", {
+            sendRequest("POST", "/circuit/create", {
             inputs: makePinNames("IN", inCount),
             outputs: makePinNames("OUT", outCount)
         }, function(ok, circuit) {
             if (ok) {
                 root.syncingUi = true;
                 root.activeCircuit = circuit;
+                root.blockPositions = {};
+                root.pinPositions = {};
                 circuitNameField.text = (circuit.name === "Unnamed") ? "" : circuit.name;
                 inputsSpinBox.value = circuit.inputs.length;
                 outputsSpinBox.value = circuit.outputs.length;
@@ -331,6 +436,36 @@ ApplicationWindow {
             if (ok) root.activeCircuit = circuit;
         });
     }
+
+    function handlePinClick(compName, pinName, isOutput, scenePos) {
+    if (!isOutput) {
+        if (selectedInput && selectedInput.compName === compName && selectedInput.pinName === pinName) {
+            selectedInput = null;
+            return;
+        }
+        selectedInput = { compName: compName, pinName: pinName, pos: scenePos };
+    } else {
+        if (selectedOutput && selectedOutput.compName === compName && selectedOutput.pinName === pinName) {
+            selectedOutput = null;
+            return;
+        }
+        selectedOutput = { compName: compName, pinName: pinName, pos: scenePos };
+    }
+
+    if (selectedInput && selectedOutput) {
+        console.log("connection");
+        sendRequest("POST", "/circuit/connect", {
+            fromComp: selectedOutput.compName,
+            fromPin: selectedOutput.pinName,
+            toComp: selectedInput.compName,
+            toPin: selectedInput.pinName
+        }, function(ok, circuit) {
+            if (ok) root.activeCircuit = circuit;
+            selectedInput = null;
+            selectedOutput = null;
+        });
+    }
+}
 
     function sendRequest(method, endpoint, payload, callback, contentType) {
         var xhr = new XMLHttpRequest();

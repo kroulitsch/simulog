@@ -7,6 +7,7 @@ Rectangle {
     property bool draggable: true
 
     signal pinClicked(string compName, string pinName, bool isOutput, point scenePos)
+    signal pinPositionUpdated(string compName, string pinName, bool isOutput, point scenePos)
 
     readonly property int pinSpacing: 24
     readonly property int maxPins: Math.max(
@@ -21,6 +22,22 @@ Rectangle {
     color: "#2b2d30"
     border.color: "#4e5257"
     border.width: 2
+
+    onXChanged: reportAllPins()
+    onYChanged: reportAllPins()
+    Component.onCompleted: Qt.callLater(reportAllPins)
+
+    function reportAllPins() {
+        if (!blockRoot.parent || !blockData) return;
+        for (var i = 0; i < inRepeater.count; i++) {
+            var inItem = inRepeater.itemAt(i);
+            if (inItem) inItem.reportPos();
+        }
+        for (var o = 0; o < outRepeater.count; o++) {
+            var outItem = outRepeater.itemAt(o);
+            if (outItem) outItem.reportPos();
+        }
+    }
 
     DragHandler {
         enabled: blockRoot.draggable
@@ -55,11 +72,20 @@ Rectangle {
         spacing: 8
 
         Repeater {
+            id: inRepeater
             model: blockData.inputs || []
 
             Row {
                 spacing: 6
                 height: 16
+
+                function reportPos() {
+                    if (!blockRoot.parent) return;
+                    var center = inDot.mapToItem(blockRoot.parent, inDot.width / 2, inDot.height / 2);
+                    blockRoot.pinPositionUpdated(blockData.name, modelData.name, false, center);
+                }
+
+                Component.onCompleted: Qt.callLater(reportPos)
 
                 Rectangle {
                     id: inDot
@@ -99,12 +125,21 @@ Rectangle {
         spacing: 8
 
         Repeater {
+            id: outRepeater
             model: blockData.outputs || []
 
             Row {
                 anchors.right: parent.right
                 spacing: 6
                 height: 16
+
+                function reportPos() {
+                    if (!blockRoot.parent) return;
+                    var center = outDot.mapToItem(blockRoot.parent, outDot.width / 2, outDot.height / 2);
+                    blockRoot.pinPositionUpdated(blockData.name, modelData.name, true, center);
+                }
+
+                Component.onCompleted: Qt.callLater(reportPos)
 
                 Text {
                     text: modelData.name
