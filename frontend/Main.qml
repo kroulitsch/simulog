@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 
 ApplicationWindow {
     id: root
@@ -28,8 +29,8 @@ ApplicationWindow {
 
                     root.sendRequest("POST", "/circuit/create", {
                         name: "NEW_CIRCUIT",
-                        inputs: ["A", "B"],
-                        outputs: ["Y"]
+                        inputs: ["IN1", "IN2"],
+                        outputs: ["OUT1"]
                     }, function(okCreate, circuit) {
                         if (okCreate) root.activeCircuit = circuit
                     })
@@ -83,10 +84,78 @@ ApplicationWindow {
         }
     }
 
+    Rectangle {
+        id: toolbar
+        width: 260
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        color: "#252629"
+
+        GridLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 12
+            columns: 2
+            columnSpacing: 10
+            rowSpacing: 10
+
+            Text {
+                text: "Circuit name"
+                color: "#ffffff"
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+
+            TextField {
+                id: circuitNameField
+                Layout.preferredWidth: 115
+                color: "#000000"
+                font.pixelSize: 13
+                onAccepted: console.log("Component name:", text)
+            }
+
+            Text {
+                text: "Inputs"
+                color: "#ffffff"
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+
+            SpinBox {
+                id: inputsSpinBox
+                Layout.preferredWidth: 115
+                from: 1
+                to: 16
+                value: 2
+                editable: true
+                onValueChanged: console.log("inpNum:", value)
+            }
+
+            Text {
+                text: "Outputs"
+                color: "#ffffff"
+                font.pixelSize: 13
+                Layout.fillWidth: true
+            }
+
+            SpinBox {
+                id: outputsSpinBox
+                Layout.preferredWidth: 115
+                from: 1
+                to: 16
+                value: 1
+                editable: true
+                onValueChanged: console.log("outNum:", value)
+            }
+        }
+    }
+
     Item {
         id: workspace
         anchors.left: sidebar.right
-        anchors.right: parent.right
+        anchors.right: toolbar.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         clip: true
@@ -96,22 +165,113 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.margins: 16
             text: root.activeCircuit
-                  ? ("Obvod: " + root.activeCircuit.name + " | Components: " + root.activeCircuit.components.length)
+                  ? ("Circuit: " + root.activeCircuit.name + " | Components: " + root.activeCircuit.components.length)
                   : "No active circuit"
             color: "#9aa0a6"
             font.pixelSize: 14
         }
 
+        Rectangle {
+            id: circuitFrame
+            anchors.fill: parent
+            anchors.margins: 30
+            color: "transparent"
+            border.color: "#4e5257"
+            border.width: 1
+            radius: 6
+
+            Repeater {
+                model: inputsSpinBox.value
+
+                Row {
+                    id: inPinRow
+                    readonly property int count: inputsSpinBox.value
+                    x: -7
+                    y: (circuitFrame.height / (count + 1)) * (index + 1) - height / 2
+                    spacing: 6
+                    height: 16
+
+                    Rectangle {
+                        id: selfInDot
+                        width: 14
+                        height: 14
+                        radius: 7
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: (root.activeCircuit && root.activeCircuit.inputs && root.activeCircuit.inputs[index] && root.activeCircuit.inputs[index].on)
+                               ? "#4caf50" : "#1e1f22"
+                        border.color: "#a9b7c6"
+                        border.width: 1.5
+
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -4
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                var pinName = (root.activeCircuit && root.activeCircuit.inputs && root.activeCircuit.inputs[index])
+                                              ? root.activeCircuit.inputs[index].name
+                                              : ("IN" + (index + 1));
+                                var center = selfInDot.mapToItem(workspace, selfInDot.width / 2, selfInDot.height / 2);
+                                console.log("Self Input Pin:", "__SELF__." + pinName, "pos:", center);
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: (root.activeCircuit && root.activeCircuit.inputs && root.activeCircuit.inputs[index])
+                              ? root.activeCircuit.inputs[index].name
+                              : ("IN" + (index + 1))
+                        color: "#d0d0d0"
+                        font.pixelSize: 11
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+            }
+
         Repeater {
-            model: root.activeCircuit ? root.activeCircuit.components : []
+                model: outputsSpinBox.value
 
-            Block {
-                x: 80 + (index % 4) * 180
-                y: 80 + Math.floor(index / 4) * 140
-                blockData: modelData
+                Row {
+                    id: outPinRow
+                    readonly property int count: outputsSpinBox.value
+                    anchors.right: parent.right
+                    anchors.rightMargin: -7
+                    y: (circuitFrame.height / (count + 1)) * (index + 1) - height / 2
+                    spacing: 6
+                    height: 16
 
-                onPinClicked: function(compName, pinName, isOutput, scenePos) {
-                    console.log("Pin:", compName + "." + pinName, "isOutput:", isOutput, "pos:", scenePos);
+                    Text {
+                        text: (root.activeCircuit && root.activeCircuit.outputs && root.activeCircuit.outputs[index])
+                              ? root.activeCircuit.outputs[index].name
+                              : ("OUT" + (index + 1))
+                        color: "#d0d0d0"
+                        font.pixelSize: 11
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+
+                    Rectangle {
+                        id: selfOutDot
+                        width: 14
+                        height: 14
+                        radius: 7
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: (root.activeCircuit && root.activeCircuit.outputs && root.activeCircuit.outputs[index] && root.activeCircuit.outputs[index].on)
+                               ? "#4caf50" : "#1e1f22"
+                        border.color: "#a9b7c6"
+                        border.width: 1.5
+
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -4
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                var pinName = (root.activeCircuit && root.activeCircuit.outputs && root.activeCircuit.outputs[index])
+                                              ? root.activeCircuit.outputs[index].name
+                                              : ("OUT" + (index + 1));
+                                var center = selfOutDot.mapToItem(workspace, selfOutDot.width / 2, selfOutDot.height / 2);
+                                console.log("Self Output Pin:", "__SELF__." + pinName, "pos:", center);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -123,8 +283,8 @@ ApplicationWindow {
                 root.database = data.database;
                 sendRequest("POST", "/circuit/create", {
                     name: "NEW_CIRCUIT",
-                    inputs: ["A", "B"],
-                    outputs: ["Y"]
+                    inputs: ["IN1", "IN2"],
+                    outputs: ["OUT1"]
                 }, function(okCreate, circuit) {
                     if (okCreate) root.activeCircuit = circuit;
                 });
