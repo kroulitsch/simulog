@@ -27,7 +27,7 @@ ApplicationWindow {
                 if (ok && data && data.database) {
                     retryTimer.stop()
                     root.database = data.database
-                    root.createNewCircuit("UNNAMED", 2, 1)
+                    root.createNewCircuit(2, 1)
                 }
             })
         }
@@ -76,10 +76,9 @@ ApplicationWindow {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             if (!root.activeCircuit) return;
-                            var instName = modelData.name.toLowerCase() + "_" + (root.activeCircuit.components.length + 1);
+                            // Posíláme jen typ — backend sám vygeneruje unikátní name (např. "or_1")
                             root.sendRequest("POST", "/circuit/component", {
-                                type: modelData.name,
-                                name: instName
+                                type: modelData.type || modelData.name
                             }, function(ok, circuit) {
                                 if (ok) root.activeCircuit = circuit;
                             });
@@ -120,8 +119,8 @@ ApplicationWindow {
                 placeholderText: "Unnamed"
                 color: "#000000"
                 font.pixelSize: 13
-                onAccepted: root.updateCircuit()
-                onEditingFinished: root.updateCircuit()
+                onAccepted: root.renameCircuit()
+                onEditingFinished: root.renameCircuit()
             }
 
             Text {
@@ -139,7 +138,7 @@ ApplicationWindow {
                 value: 2
                 editable: true
                 onValueChanged: {
-                    if (!root.syncingUi) root.updateCircuit()
+                    if (!root.syncingUi) root.updateCircuitPins()
                 }
             }
 
@@ -158,7 +157,7 @@ ApplicationWindow {
                 value: 1
                 editable: true
                 onValueChanged: {
-                    if (!root.syncingUi) root.updateCircuit()
+                    if (!root.syncingUi) root.updateCircuitPins()
                 }
             }
         }
@@ -176,11 +175,9 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.margins: 10
-            text: root.activeCircuit ? 
-                        ("Circuit: " + (root.activeCircuit.name === "UNNAMED" ?
-                                    "Unnamed"
-                                    : root.activeCircuit.name)+ " | Components: " + root.activeCircuit.components.length)
-                        : "No active circuit"
+            text: root.activeCircuit
+                  ? ("Circuit: " + root.activeCircuit.name + " | Components: " + root.activeCircuit.components.length)
+                  : "No active circuit"
             color: "#9aa0a6"
             font.pixelSize: 13
         }
@@ -234,7 +231,7 @@ ApplicationWindow {
                 }
             }
 
-        Repeater {
+            Repeater {
                 model: root.activeCircuit ? root.activeCircuit.outputs : []
 
                 Row {
@@ -297,16 +294,15 @@ ApplicationWindow {
         return arr;
     }
 
-    function createNewCircuit(name, inCount, outCount) {
+    function createNewCircuit(inCount, outCount) {
         sendRequest("POST", "/circuit/create", {
-            name: name,
             inputs: makePinNames("IN", inCount),
             outputs: makePinNames("OUT", outCount)
         }, function(ok, circuit) {
             if (ok) {
                 root.syncingUi = true;
                 root.activeCircuit = circuit;
-                circuitNameField.text = (circuit.name === "UNNAMED") ? "" : circuit.name;
+                circuitNameField.text = (circuit.name === "Unnamed") ? "" : circuit.name;
                 inputsSpinBox.value = circuit.inputs.length;
                 outputsSpinBox.value = circuit.outputs.length;
                 root.syncingUi = false;
@@ -314,32 +310,25 @@ ApplicationWindow {
         });
     }
 
-    function updateCircuit() {
+    function renameCircuit() {
         if (!root.activeCircuit) return;
-        var newName = circuitNameField.text.trim() !== "" ? circuitNameField.text.trim() : "UNNAMED";
-        sendRequest("POST", "/circuit/pins", {
-            name: newName,
-            inputs: makePinNames("IN", inputsSpinBox.value),
-            outputs: makePinNames("OUT", outputsSpinBox.value)
+        var newName = circuitNameField.text.trim() !== "" ? circuitNameField.text.trim() : "Unnamed";
+        if (newName === root.activeCircuit.name) return;
+
+        sendRequest("POST", "/circuit/rename", {
+            name: newName
         }, function(ok, circuit) {
             if (ok) root.activeCircuit = circuit;
         });
     }
 
-    function loadStartup() {
-        sendRequest("GET", "/database", null, function(ok, data, status) {
-            if (ok && data && data.database) {
-                root.database = data.database;
-                sendRequest("POST", "/circuit/create", {
-                    name: "Unnamed_circuit",
-                    inputs: ["IN1", "IN2"],
-                    outputs: ["OUT1"]
-                }, function(okCreate, circuit) {
-                    if (okCreate) root.activeCircuit = circuit;
-                });
-            } else {
-                console.warn("Error loading the database:", status);
-            }
+    function updateCircuitPins() {
+        if (!root.activeCircuit) return;
+        sendRequest("POST", "/circuit/pins", {
+            inputs: makePinNames("IN", inputsSpinBox.value),
+            outputs: makePinNames("OUT", outputsSpinBox.value)
+        }, function(ok, circuit) {
+            if (ok) root.activeCircuit = circuit;
         });
     }
 

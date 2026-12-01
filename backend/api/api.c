@@ -1,5 +1,6 @@
 #include "api.h"
 #include "session.h"
+#include <ctype.h>
 
 static volatile sig_atomic_t running = 1;
 static Session *session = NULL;
@@ -47,6 +48,50 @@ void freeStringArray(char **list, int count) {
     free(list);
 }
 
+static const char *getBlockTypeField(cJSON *req) {
+    cJSON *type = cJSON_GetObjectItemCaseSensitive(req, "type");
+    if (cJSON_IsString(type) && type->valuestring[0] != '\0') {
+        return type->valuestring;
+    }
+    cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
+    if (cJSON_IsString(name) && name->valuestring[0] != '\0') {
+        return name->valuestring;
+    }
+    return NULL;
+}
+
+static char *generateInstanceName(Block *circuit, const char *typeName) {
+    size_t len = strlen(typeName);
+    char *prefix = malloc(len + 2);
+    for (size_t i = 0; i < len; i++) {
+        prefix[i] = (char)tolower((unsigned char)typeName[i]);
+    }
+    prefix[len] = '_';
+    prefix[len + 1] = '\0';
+
+    int maxIdx = 0;
+    if (circuit) {
+        for (int i = 0; i < circuit->compCount; i++) {
+            const char *cname = circuit->components[i]->name;
+            if (cname && strncmp(cname, prefix, len + 1) == 0) {
+                const char *numPart = cname + len + 1;
+                if (*numPart != '\0') {
+                    char *endptr = NULL;
+                    long val = strtol(numPart, &endptr, 10);
+                    if (*endptr == '\0' && val > maxIdx) {
+                        maxIdx = (int)val;
+                    }
+                }
+            }
+        }
+    }
+
+    char *result = malloc(len + 16);
+    snprintf(result, len + 16, "%s%d", prefix, maxIdx + 1);
+    free(prefix);
+    return result;
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
 
@@ -87,6 +132,7 @@ int main(void) {
     }
 
     printf("Server listening on http://localhost:%d\n", PORT);
+    fflush(stdout);
 
     char buffer[BUFFER_SIZE];
     while (running) {
@@ -159,13 +205,6 @@ void handleRequest(int clientFd, const char *rawRequest) {
     if (strcmp(method, "GET") == 0) {
         if (strcmp(endpoint, "/status") == 0) {
             sendResponse(clientFd, "200 OK", "{\"status\":\"running\"}");
-            return;
-        }
-
-        if (strcmp(endpoint, "/startup") == 0) {
-            sessionDestroy(session);
-            session = sessionCreate(DEFAULT_STORAGE_PATH);
-            sendDatabaseResponse(clientFd);
             return;
         }
 
@@ -276,66 +315,129 @@ void handleRequest(int clientFd, const char *rawRequest) {
             } else {
                 sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Failed to load file\"}");
             }
-        } else if (strcmp(endpoint, "/blocks/delete") == 0) {
-            cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
-            if (cJSON_IsString(name) && sessionDeleteBlock(session, name->valuestring)) {
+        }
+        else if (strcmp(endpoint, "/blocks/delete") == 0) {
+            const char *blockType = getBlockTypeField(req);
+            if (blockType && sessionDeleteBlock(session, blockType)) {
                 sessionSaveDatabase(session);
                 sendDatabaseResponse(clientFd);
             } else {
-                sendResponse(clientFd, "404 Not Found", "{\"error\":\"Block not found or protected\"}");
+                sendResponse(clientFd, "404 Not Found", "{\"error\":\"Block type not found or protected\"}");
             }
-        } else if (strcmp(endpoint, "/circuit/select") == 0) {
-            cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
-            if (cJSON_IsString(name) && sessionSelectCircuit(session, name->valuestring)) {
+        }
+        else if (strcmp(endpoint, "/circuit/select") == 0) {
+            const char *blockType = getBlockTypeField(req);
+            if (blockType && sessionSelectCircuit(session, blockType)) {
                 sendBlockResponse(clientFd, session->activeCircuit);
             } else {
-                sendResponse(clientFd, "404 Not Found", "{\"error\":\"Block not found\"}");
+                sendResponse(clientFd, "404 Not Found", "{\"error\":\"Block type not found\"}");
             }
-        } else if (strcmp(endpoint, "/circuit/create") == 0) {
+        }
+        else if (strcmp(endpoint, "/circuit/create") == 0) {
             cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
+            const char *circuitName = (cJSON_IsString(name) && name->valuestring[0] != '\0')
+                                      ? name->valuestring : "Unnamed";
+
             int iNum = 0, oNum = 0;
             char **inputs = parseStringArray(cJSON_GetObjectItemCaseSensitive(req, "inputs"), &iNum);
             char **outputs = parseStringArray(cJSON_GetObjectItemCaseSensitive(req, "outputs"), &oNum);
 
-            if (cJSON_IsString(name) && inputs && outputs &&
-                sessionCreateCircuit(session, name->valuestring, inputs, iNum, outputs, oNum)) {
+            if (inputs && outputs &&
+                sessionCreateCircuit(session, circuitName, inputs, iNum, outputs, oNum)) {
                 sendBlockResponse(clientFd, session->activeCircuit);
             } else {
                 sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Invalid circuit parameters\"}");
             }
             freeStringArray(inputs, iNum);
             freeStringArray(outputs, oNum);
-        } else if (strcmp(endpoint, "/circuit/pins") == 0) {
+        }
+        else if (strcmp(endpoint, "/circuit/rename") == 0) {
             cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
+            if (cJSON_IsString(name) && name->valuestring[0] != '\0' && session->activeCircuit) {
+                free(session->activeCircuit->name);
+                session->activeCircuit->name = strdup(name->valuestring);
+                sendBlockResponse(clientFd, session->activeCircuit);
+            } else {
+                sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Invalid circuit name or no active circuit\"}");
+            }
+        }
+        else if (strcmp(endpoint, "/circuit/pins") == 0) {
             int iNum = 0, oNum = 0;
             char **inputs = parseStringArray(cJSON_GetObjectItemCaseSensitive(req, "inputs"), &iNum);
             char **outputs = parseStringArray(cJSON_GetObjectItemCaseSensitive(req, "outputs"), &oNum);
 
-            const char *newName = cJSON_IsString(name) ? name->valuestring : NULL;
-            if (sessionSetCircuitPins(session, newName, inputs, iNum, outputs, oNum)) {
+            if (inputs && outputs &&
+                sessionSetCircuitPins(session, NULL, inputs, iNum, outputs, oNum)) {
                 sendBlockResponse(clientFd, session->activeCircuit);
             } else {
                 sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Failed to update circuit pins\"}");
             }
             freeStringArray(inputs, iNum);
             freeStringArray(outputs, oNum);
-        } else if (strcmp(endpoint, "/circuit/component") == 0) {
+        }
+        else if (strcmp(endpoint, "/circuit/component") == 0) {
             cJSON *type = cJSON_GetObjectItemCaseSensitive(req, "type");
             cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
-            if (cJSON_IsString(type) && cJSON_IsString(name) &&
-                sessionAddComponent(session, type->valuestring, name->valuestring)) {
-                sendBlockResponse(clientFd, session->activeCircuit);
+
+            if (cJSON_IsString(type) && type->valuestring[0] != '\0') {
+                char *autoName = NULL;
+                const char *instName = NULL;
+
+                if (cJSON_IsString(name) && name->valuestring[0] != '\0') {
+                    instName = name->valuestring;
+                } else {
+                    autoName = generateInstanceName(session->activeCircuit, type->valuestring);
+                    instName = autoName;
+                }
+
+                if (sessionAddComponent(session, type->valuestring, instName)) {
+                    sendBlockResponse(clientFd, session->activeCircuit);
+                } else {
+                    sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Failed to add component\"}");
+                }
+                free(autoName);
             } else {
-                sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Failed to add component\"}");
+                sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Missing component type\"}");
             }
-        } else if (strcmp(endpoint, "/circuit/component/remove") == 0) {
+        }
+        else if (strcmp(endpoint, "/circuit/component/rename") == 0) {
+            cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
+            cJSON *newName = cJSON_GetObjectItemCaseSensitive(req, "newName");
+
+            if (cJSON_IsString(name) && cJSON_IsString(newName) &&
+                newName->valuestring[0] != '\0' && session->activeCircuit) {
+
+                Block *target = NULL;
+                bool conflict = false;
+                for (int i = 0; i < session->activeCircuit->compCount; i++) {
+                    Block *c = session->activeCircuit->components[i];
+                    if (c->name && strcmp(c->name, name->valuestring) == 0) {
+                        target = c;
+                    } else if (c->name && strcmp(c->name, newName->valuestring) == 0) {
+                        conflict = true;
+                    }
+                }
+
+                if (target && !conflict) {
+                    free(target->name);
+                    target->name = strdup(newName->valuestring);
+                    sendBlockResponse(clientFd, session->activeCircuit);
+                } else {
+                    sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Component not found or name already in use\"}");
+                }
+            } else {
+                sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Invalid rename parameters\"}");
+            }
+        }
+        else if (strcmp(endpoint, "/circuit/component/remove") == 0) {
             cJSON *name = cJSON_GetObjectItemCaseSensitive(req, "name");
             if (cJSON_IsString(name) && sessionRemoveComponent(session, name->valuestring)) {
                 sendBlockResponse(clientFd, session->activeCircuit);
             } else {
                 sendResponse(clientFd, "404 Not Found", "{\"error\":\"Component not found\"}");
             }
-        } else if (strcmp(endpoint, "/circuit/connect") == 0) {
+        }
+        else if (strcmp(endpoint, "/circuit/connect") == 0) {
             cJSON *fComp = cJSON_GetObjectItemCaseSensitive(req, "fromComp");
             cJSON *fPin  = cJSON_GetObjectItemCaseSensitive(req, "fromPin");
             cJSON *tComp = cJSON_GetObjectItemCaseSensitive(req, "toComp");
@@ -347,7 +449,8 @@ void handleRequest(int clientFd, const char *rawRequest) {
             } else {
                 sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Failed to connect pins\"}");
             }
-        } else if (strcmp(endpoint, "/circuit/save") == 0) {
+        }
+        else if (strcmp(endpoint, "/circuit/save") == 0) {
             cJSON *persist = cJSON_GetObjectItemCaseSensitive(req, "persist");
             bool saveDisk = cJSON_IsBool(persist) ? cJSON_IsTrue(persist) : true;
 
@@ -356,7 +459,8 @@ void handleRequest(int clientFd, const char *rawRequest) {
             } else {
                 sendResponse(clientFd, "422 Unprocessable Entity", "{\"error\":\"Cannot save circuit\"}");
             }
-        } else if (strcmp(endpoint, "/simulate") == 0) {
+        }
+        else if (strcmp(endpoint, "/simulate") == 0) {
             cJSON *inputs = cJSON_GetObjectItemCaseSensitive(req, "inputs");
             if (cJSON_IsString(inputs) && session->activeCircuit &&
                 setInputs(session->activeCircuit, inputs->valuestring)) {
@@ -364,7 +468,8 @@ void handleRequest(int clientFd, const char *rawRequest) {
             } else {
                 sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Invalid simulation inputs or no active circuit\"}");
             }
-        } else if (strcmp(endpoint, "/verify") == 0) {
+        }
+        else if (strcmp(endpoint, "/verify") == 0) {
             cJSON *inputs = cJSON_GetObjectItemCaseSensitive(req, "inputs");
             cJSON *expected = cJSON_GetObjectItemCaseSensitive(req, "expected");
             if (cJSON_IsString(inputs) && cJSON_IsString(expected) && session->activeCircuit) {
@@ -378,7 +483,8 @@ void handleRequest(int clientFd, const char *rawRequest) {
             } else {
                 sendResponse(clientFd, "400 Bad Request", "{\"error\":\"Invalid verification parameters\"}");
             }
-        } else {
+        }
+        else {
             sendResponse(clientFd, "404 Not Found", "{\"error\":\"Endpoint not found\"}");
         }
 
@@ -396,10 +502,36 @@ cJSON *pinToJSON(Pin *p) {
     return pinObj;
 }
 
+static void addResolvedBlockType(cJSON *obj, Block *b) {
+    if (b->basic && b->op && b->op->name) {
+        cJSON_AddStringToObject(obj, "type", b->op->name);
+        return;
+    }
+    if (b->name && b->name[0] != '\0') {
+        // Z názvu instance typu "nand_3" nebo "or_5" odvodí typ "NAND" / "OR";
+        // u definice v databázi ("NAND", "OR") zachová celý název.
+        char *buf = strdup(b->name);
+        char *underscore = strrchr(buf, '_');
+        if (underscore && underscore[1] != '\0') {
+            char *endptr = NULL;
+            strtol(underscore + 1, &endptr, 10);
+            if (*endptr == '\0') {
+                *underscore = '\0';
+            }
+        }
+        for (char *p = buf; *p; p++) {
+            *p = (char)toupper((unsigned char)*p);
+        }
+        cJSON_AddStringToObject(obj, "type", buf);
+        free(buf);
+    }
+}
+
 cJSON *blockToJSON(Block *b) {
     if (!b) return NULL;
     cJSON *blockObj = cJSON_CreateObject();
     cJSON_AddStringToObject(blockObj, "name", b->name ? b->name : "Unnamed");
+    addResolvedBlockType(blockObj, b);
     cJSON_AddBoolToObject(blockObj, "basic", b->basic);
 
     cJSON *inputsArr = cJSON_AddArrayToObject(blockObj, "inputs");
@@ -417,10 +549,7 @@ cJSON *blockToJSON(Block *b) {
         Block *comp = b->components[i];
         cJSON *compObj = cJSON_CreateObject();
         cJSON_AddStringToObject(compObj, "name", comp->name ? comp->name : "");
-
-        if (comp->basic && comp->op && comp->op->name) {
-            cJSON_AddStringToObject(compObj, "type", comp->op->name);
-        }
+        addResolvedBlockType(compObj, comp);
         cJSON_AddBoolToObject(compObj, "basic", comp->basic);
 
         cJSON *cIn = cJSON_AddArrayToObject(compObj, "inputs");

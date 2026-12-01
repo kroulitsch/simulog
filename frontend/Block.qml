@@ -3,7 +3,7 @@ import QtQuick
 Rectangle {
     id: blockRoot
 
-    property var blockData: ({ name: "BLOCK", inputs: [], outputs: [] })
+    property var blockData: ({ name: "BLOCK", type: "BLOCK", inputs: [], outputs: [] })
     property bool draggable: true
 
     signal pinClicked(string compName, string pinName, bool isOutput, point scenePos)

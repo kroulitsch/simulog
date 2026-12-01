@@ -30,6 +30,7 @@ typedef struct oper_t {
 
 struct block_t {
     char *name;
+    char *type;
     int iNum;
     Pin **inputs;
     int oNum;
