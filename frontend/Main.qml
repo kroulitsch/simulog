@@ -12,6 +12,7 @@ ApplicationWindow {
 
     property var database: []
     property var activeCircuit: null
+    property bool syncingUi: false
 
     Component.onCompleted: {
         retryTimer.start()
@@ -26,14 +27,7 @@ ApplicationWindow {
                 if (ok && data && data.database) {
                     retryTimer.stop()
                     root.database = data.database
-
-                    root.sendRequest("POST", "/circuit/create", {
-                        name: "NEW_CIRCUIT",
-                        inputs: ["IN1", "IN2"],
-                        outputs: ["OUT1"]
-                    }, function(okCreate, circuit) {
-                        if (okCreate) root.activeCircuit = circuit
-                    })
+                    root.createNewCircuit("UNNAMED", 2, 1)
                 }
             })
         }
@@ -50,7 +44,7 @@ ApplicationWindow {
         Column {
             anchors.fill: parent
             anchors.margins: 10
-            spacing: 10
+            spacing: 12
 
             Text {
                 text: "Inventory (" + root.database.length + ")"
@@ -61,23 +55,35 @@ ApplicationWindow {
 
             ListView {
                 width: parent.width
-                height: parent.height - 30
-                spacing: 8
+                height: parent.height - 32
+                spacing: 12
                 clip: true
                 model: root.database
 
-                delegate: Button {
+                delegate: Item {
                     width: ListView.view.width
-                    text: modelData.name + " (" + modelData.inputs.length + " -> " + modelData.outputs.length + ")"
-                    onClicked: {
-                        if (!root.activeCircuit) return;
-                        var instName = modelData.name.toLowerCase() + "_" + (root.activeCircuit.components.length + 1);
-                        root.sendRequest("POST", "/circuit/component", {
-                            type: modelData.name,
-                            name: instName
-                        }, function(ok, circuit) {
-                            if (ok) root.activeCircuit = circuit;
-                        });
+                    height: previewBlock.height
+
+                    Block {
+                        id: previewBlock
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        blockData: modelData
+                        draggable: false
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (!root.activeCircuit) return;
+                            var instName = modelData.name.toLowerCase() + "_" + (root.activeCircuit.components.length + 1);
+                            root.sendRequest("POST", "/circuit/component", {
+                                type: modelData.name,
+                                name: instName
+                            }, function(ok, circuit) {
+                                if (ok) root.activeCircuit = circuit;
+                            });
+                        }
                     }
                 }
             }
@@ -111,9 +117,11 @@ ApplicationWindow {
             TextField {
                 id: circuitNameField
                 Layout.preferredWidth: 115
+                placeholderText: "Unnamed"
                 color: "#000000"
                 font.pixelSize: 13
-                onAccepted: console.log("Component name:", text)
+                onAccepted: root.updateCircuit()
+                onEditingFinished: root.updateCircuit()
             }
 
             Text {
@@ -130,7 +138,9 @@ ApplicationWindow {
                 to: 16
                 value: 2
                 editable: true
-                onValueChanged: console.log("inpNum:", value)
+                onValueChanged: {
+                    if (!root.syncingUi) root.updateCircuit()
+                }
             }
 
             Text {
@@ -147,7 +157,9 @@ ApplicationWindow {
                 to: 16
                 value: 1
                 editable: true
-                onValueChanged: console.log("outNum:", value)
+                onValueChanged: {
+                    if (!root.syncingUi) root.updateCircuit()
+                }
             }
         }
     }
@@ -163,12 +175,14 @@ ApplicationWindow {
         Text {
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.margins: 16
-            text: root.activeCircuit
-                  ? ("Circuit: " + root.activeCircuit.name + " | Components: " + root.activeCircuit.components.length)
-                  : "No active circuit"
+            anchors.margins: 10
+            text: root.activeCircuit ? 
+                        ("Circuit: " + (root.activeCircuit.name === "UNNAMED" ?
+                                    "Unnamed"
+                                    : root.activeCircuit.name)+ " | Components: " + root.activeCircuit.components.length)
+                        : "No active circuit"
             color: "#9aa0a6"
-            font.pixelSize: 14
+            font.pixelSize: 13
         }
 
         Rectangle {
@@ -181,11 +195,10 @@ ApplicationWindow {
             radius: 6
 
             Repeater {
-                model: inputsSpinBox.value
+                model: root.activeCircuit ? root.activeCircuit.inputs : []
 
                 Row {
-                    id: inPinRow
-                    readonly property int count: inputsSpinBox.value
+                    readonly property int count: root.activeCircuit ? root.activeCircuit.inputs.length : 1
                     x: -7
                     y: (circuitFrame.height / (count + 1)) * (index + 1) - height / 2
                     spacing: 6
@@ -197,8 +210,7 @@ ApplicationWindow {
                         height: 14
                         radius: 7
                         anchors.verticalCenter: parent.verticalCenter
-                        color: (root.activeCircuit && root.activeCircuit.inputs && root.activeCircuit.inputs[index] && root.activeCircuit.inputs[index].on)
-                               ? "#4caf50" : "#1e1f22"
+                        color: modelData.on ? "#4caf50" : "#1e1f22"
                         border.color: "#a9b7c6"
                         border.width: 1.5
 
@@ -207,19 +219,14 @@ ApplicationWindow {
                             anchors.margins: -4
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                var pinName = (root.activeCircuit && root.activeCircuit.inputs && root.activeCircuit.inputs[index])
-                                              ? root.activeCircuit.inputs[index].name
-                                              : ("IN" + (index + 1));
                                 var center = selfInDot.mapToItem(workspace, selfInDot.width / 2, selfInDot.height / 2);
-                                console.log("Self Input Pin:", "__SELF__." + pinName, "pos:", center);
+                                console.log("Self Input Pin:", "__SELF__." + modelData.name, "pos:", center);
                             }
                         }
                     }
 
                     Text {
-                        text: (root.activeCircuit && root.activeCircuit.inputs && root.activeCircuit.inputs[index])
-                              ? root.activeCircuit.inputs[index].name
-                              : ("IN" + (index + 1))
+                        text: modelData.name
                         color: "#d0d0d0"
                         font.pixelSize: 11
                         anchors.verticalCenter: parent.verticalCenter
@@ -228,11 +235,10 @@ ApplicationWindow {
             }
 
         Repeater {
-                model: outputsSpinBox.value
+                model: root.activeCircuit ? root.activeCircuit.outputs : []
 
                 Row {
-                    id: outPinRow
-                    readonly property int count: outputsSpinBox.value
+                    readonly property int count: root.activeCircuit ? root.activeCircuit.outputs.length : 1
                     anchors.right: parent.right
                     anchors.rightMargin: -7
                     y: (circuitFrame.height / (count + 1)) * (index + 1) - height / 2
@@ -240,9 +246,7 @@ ApplicationWindow {
                     height: 16
 
                     Text {
-                        text: (root.activeCircuit && root.activeCircuit.outputs && root.activeCircuit.outputs[index])
-                              ? root.activeCircuit.outputs[index].name
-                              : ("OUT" + (index + 1))
+                        text: modelData.name
                         color: "#d0d0d0"
                         font.pixelSize: 11
                         anchors.verticalCenter: parent.verticalCenter
@@ -254,8 +258,7 @@ ApplicationWindow {
                         height: 14
                         radius: 7
                         anchors.verticalCenter: parent.verticalCenter
-                        color: (root.activeCircuit && root.activeCircuit.outputs && root.activeCircuit.outputs[index] && root.activeCircuit.outputs[index].on)
-                               ? "#4caf50" : "#1e1f22"
+                        color: modelData.on ? "#4caf50" : "#1e1f22"
                         border.color: "#a9b7c6"
                         border.width: 1.5
 
@@ -264,17 +267,63 @@ ApplicationWindow {
                             anchors.margins: -4
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                var pinName = (root.activeCircuit && root.activeCircuit.outputs && root.activeCircuit.outputs[index])
-                                              ? root.activeCircuit.outputs[index].name
-                                              : ("OUT" + (index + 1));
                                 var center = selfOutDot.mapToItem(workspace, selfOutDot.width / 2, selfOutDot.height / 2);
-                                console.log("Self Output Pin:", "__SELF__." + pinName, "pos:", center);
+                                console.log("Self Output Pin:", "__SELF__." + modelData.name, "pos:", center);
                             }
                         }
                     }
                 }
             }
         }
+
+        Repeater {
+            model: root.activeCircuit ? root.activeCircuit.components : []
+
+            Block {
+                x: 110 + (index % 4) * 180
+                y: 80 + Math.floor(index / 4) * 140
+                blockData: modelData
+
+                onPinClicked: function(compName, pinName, isOutput, scenePos) {
+                    console.log("Pin:", compName + "." + pinName, "isOutput:", isOutput, "pos:", scenePos);
+                }
+            }
+        }
+    }
+
+    function makePinNames(prefix, count) {
+        var arr = [];
+        for (var i = 1; i <= count; i++) arr.push(prefix + i);
+        return arr;
+    }
+
+    function createNewCircuit(name, inCount, outCount) {
+        sendRequest("POST", "/circuit/create", {
+            name: name,
+            inputs: makePinNames("IN", inCount),
+            outputs: makePinNames("OUT", outCount)
+        }, function(ok, circuit) {
+            if (ok) {
+                root.syncingUi = true;
+                root.activeCircuit = circuit;
+                circuitNameField.text = (circuit.name === "UNNAMED") ? "" : circuit.name;
+                inputsSpinBox.value = circuit.inputs.length;
+                outputsSpinBox.value = circuit.outputs.length;
+                root.syncingUi = false;
+            }
+        });
+    }
+
+    function updateCircuit() {
+        if (!root.activeCircuit) return;
+        var newName = circuitNameField.text.trim() !== "" ? circuitNameField.text.trim() : "UNNAMED";
+        sendRequest("POST", "/circuit/pins", {
+            name: newName,
+            inputs: makePinNames("IN", inputsSpinBox.value),
+            outputs: makePinNames("OUT", outputsSpinBox.value)
+        }, function(ok, circuit) {
+            if (ok) root.activeCircuit = circuit;
+        });
     }
 
     function loadStartup() {
@@ -282,14 +331,14 @@ ApplicationWindow {
             if (ok && data && data.database) {
                 root.database = data.database;
                 sendRequest("POST", "/circuit/create", {
-                    name: "NEW_CIRCUIT",
+                    name: "Unnamed_circuit",
                     inputs: ["IN1", "IN2"],
                     outputs: ["OUT1"]
                 }, function(okCreate, circuit) {
                     if (okCreate) root.activeCircuit = circuit;
                 });
             } else {
-                console.warn("Error loading the fatabase:", status);
+                console.warn("Error loading the database:", status);
             }
         });
     }
